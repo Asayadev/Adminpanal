@@ -3672,6 +3672,42 @@ monthlyChartTotalRevenue() {
         }
     },
     methods: {
+              async deductStockOnDelivery(order) {
+            if (!order || !order.id || !Array.isArray(order.items)) return;
+
+            // Lock: ek order ka stock sirf ek baar kate (Admin + Rider + Store Room same flag use karte hain)
+            const flagRef = database.ref(`orders/${order.id}/stockDeducted`);
+            const flagTx = await flagRef.transaction(cur => (cur === true ? undefined : true));
+            if (!flagTx.committed) return;
+
+            const failed = [];
+            for (const item of order.items) {
+                if (!item || !item.id) continue;
+                if (String(item.id).startsWith('milestone_gift_')) continue;
+                const qty = Math.max(1, Number(item.quantity) || 1);
+                try {
+                    const qtyRef = database.ref(`products/${item.id}/stockQuantity`);
+                    const snap = await qtyRef.once('value');
+                    const before = snap.val();
+                    if (before === null || before === undefined || before === '') continue; // stock track nahi hota
+                    const tx = await qtyRef.transaction(cur => {
+                        if (cur === null || cur === undefined || cur === '') return cur;
+                        return Math.max(0, (Number(cur) || 0) - qty);
+                    });
+                    if (!tx.committed) throw new Error('stock transaction not committed');
+                    // Stock 0 ho gaya -> auto Out of stock
+                    if (Number(tx.snapshot.val()) <= 0) {
+                        await database.ref(`products/${item.id}/stockStatus`).set('Out of stock');
+                    }
+                } catch (err) {
+                    console.warn('Stock minus failed for', item.id, err);
+                    failed.push(String(item.id));
+                }
+            }
+            if (failed.length) {
+                try { await database.ref(`orders/${order.id}/stockDeductFailed`).set(failed); } catch (e) {}
+            }
+        },
       async loadRecentSection() {
         try { const sn = await database.ref('app_settings/recent_section').once('value'); const v = sn.val(); this.recentSectionActive = !(v && v.isActive === false); }
         catch (e) { console.error('Recent section load error:', e); }
@@ -5683,6 +5719,17 @@ addGiftToMilestone(lvl) {
             try {
                 await database.ref(`orders/${order.id}`).update({ status: order.status, lastUpdated: new Date().toISOString() });
                 this.showMessage(`Status: ${this.getStatusText(order.status)}`);
+                          // Jab order 'delivered' ho, tab stock auto-minus karein
+            if (order.status === 'delivered') {
+                try {
+                    await this.deductStockOnDelivery(order);
+                    if (typeof this.loadProducts === 'function') {
+                        await this.loadProducts();
+                    }
+                } catch (stockErr) {
+                    console.warn('Stock auto-minus warning:', stockErr);
+                }
+            }
 
                 // ===== AUTO CASHBACK CREDIT ON DELIVERY =====
                 if (order.status === 'delivered' && !order.cashbackCredited) {
