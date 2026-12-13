@@ -1775,7 +1775,7 @@
                             <div class="flex flex-col gap-2">
                                 <select v-model="order.assignedRider" class="w-full border border-emerald-200 rounded-xl px-3 py-2.5 text-xs bg-white font-semibold outline-none focus:border-emerald-500 focus:ring-2 focus:ring-emerald-100">
                                     <option value="">🏍️ Select Rider...</option>
-                                    <option v-for="r in riders" :key="r.id" :value="r.id">🏍️ {{ r.name }} ({{ r.phone }})</option>
+                                    <option v-for="r in riders.filter(x => x.name)" :key="r.id" :value="r.id">🏍️ {{ r.name }}{{ r.phone ? ' (' + r.phone + ')' : '' }}</option>
                                 </select>
                                 <button @click="assignRiderToOrder(order)" class="w-full bg-emerald-600 hover:bg-emerald-700 active:scale-95 text-white font-black py-2.5 rounded-xl text-xs transition flex items-center justify-center gap-2 shadow-md shadow-emerald-200">
                                     <i class="fas fa-motorcycle"></i> Assign Delivery Rider
@@ -1884,11 +1884,11 @@
                             <div class="flex justify-between items-start border-b pb-2.5">
                                 <div class="flex items-center gap-3">
                                     <div class="w-10 h-10 rounded-full bg-emerald-100 flex items-center justify-center text-emerald-600 font-bold text-sm">
-                                        {{ rider.name.slice(0,2).toUpperCase() }}
+                                        {{ (rider.name || '??').slice(0,2).toUpperCase() }}
                                     </div>
                                     <div>
-                                        <h3 class="font-bold text-sm text-gray-800">{{ rider.name }}</h3>
-                                        <p class="text-xs text-gray-400">📞 {{ rider.phone }}</p>
+                                        <h3 class="font-bold text-sm text-gray-800">{{ rider.name || 'Naam nahi hai' }}<span v-if="!rider.name || !rider.phone" class="ml-1.5 text-[9px] font-black text-orange-600 bg-orange-50 border border-orange-200 px-1.5 py-0.5 rounded-full align-middle">⚠️ Adhura — Edit karein</span></h3>
+                                        <p class="text-xs text-gray-400">📞 {{ rider.phone || '—' }}</p>
                                     </div>
                                 </div>
                                 <div class="flex items-center gap-2">
@@ -5898,6 +5898,14 @@ addGiftToMilestone(lvl) {
                 this.loading = false;
             }
         },
+        async createAuthUserSecondary(email, password) {
+            let app = firebase.apps.find(a => a.name === 'SecondaryStoreApp');
+            if (!app) app = firebase.initializeApp(firebaseConfig, 'SecondaryStoreApp');
+            const cred = await app.auth().createUserWithEmailAndPassword(email, password);
+            const uid = cred.user.uid;
+            try { await app.auth().signOut(); } catch (e) {}
+            return uid;
+        },
         async saveRider() {
             if (!this.riderForm.name.trim() || !this.riderForm.phone.trim() || (!this.isEditingRider && !this.riderForm.password.trim())) { this.showMessage('Name, phone aur password zaroori hain'); return; }
             this.loading = true;
@@ -5909,10 +5917,9 @@ addGiftToMilestone(lvl) {
                     const curRider = this.riders.find(r => r.id === this.editingRiderId) || {};
                     if (!curRider.authUid && this.riderForm.email && this.riderForm.email.trim() && this.riderForm.password.trim().length >= 6) {
                         try {
-                            const uc = await auth.createUserWithEmailAndPassword(this.riderForm.email.trim(), this.riderForm.password.trim());
-                            updateData.authUid = uc.user.uid;
-                            await auth.signInWithEmailAndPassword(this.adminLoginForm.email, this.adminLoginForm.password);
-                            await database.ref('rider_auth/' + uc.user.uid).set(this.editingRiderId);
+                            const newUid = await this.createAuthUserSecondary(this.riderForm.email.trim(), this.riderForm.password.trim());
+                            updateData.authUid = newUid;
+                            await database.ref('rider_auth/' + newUid).set(this.editingRiderId);
                         } catch(authErr) {
                             this.showMessage('⚠️ Firebase Auth account nahi bana: ' + authErr.message);
                         }
@@ -5929,13 +5936,8 @@ addGiftToMilestone(lvl) {
                     // Agar email hai toh Firebase Auth mein create karo
                     if (this.riderForm.email && this.riderForm.email.trim()) {
                         try {
-                            const userCredential = await auth.createUserWithEmailAndPassword(
-                                this.riderForm.email.trim(),
-                                this.riderForm.password.trim()
-                            );
-                            authUid = userCredential.user.uid;
-                            // Naya account create hone ke baad admin wapas khud login kare
-                            await auth.signInWithEmailAndPassword(this.adminLoginForm.email, this.adminLoginForm.password);
+                            // Secondary app se account banta hai, isliye admin logout nahi hota
+                            authUid = await this.createAuthUserSecondary(this.riderForm.email.trim(), this.riderForm.password.trim());
                         } catch(authErr) {
                             if (authErr.code === 'auth/email-already-in-use') {
                                 this.showMessage('⚠️ Yeh email pehle se registered hai Firebase Auth mein!');
@@ -5963,7 +5965,7 @@ addGiftToMilestone(lvl) {
             } catch(e) { this.showMessage(e.message); }
             finally { this.loading = false; }
         },
-        startRiderEdit(rider) { this.isEditingRider = true; this.editingRiderId = rider.id; this.riderForm = { name: rider.name, phone: rider.phone || '', email: rider.email || '', password: rider.password || '' }; this.showAddRiderModal = true; },
+        startRiderEdit(rider) { this.isEditingRider = true; this.editingRiderId = rider.id; this.riderForm = { name: rider.name || '', phone: rider.phone || '', email: rider.email || '', password: rider.password || '' }; this.showAddRiderModal = true; },
         cancelRiderEdit() { this.isEditingRider = false; this.editingRiderId = null; this.riderForm = { name: '', phone: '', email: '', password: '' }; this.showAddRiderModal = false; },
         async deleteRider(id) { if (confirm('Delete rider?')) { this.loading = true; try { { const rr = this.riders.find(x => x.id === id); if (rr && rr.authUid) await database.ref('rider_auth/' + rr.authUid).remove(); } await database.ref(`riders/${id}`).remove(); this.showMessage('Rider removed'); if (this.editingRiderId === id) this.cancelRiderEdit(); await this.loadRiders(); } catch(e) { this.showMessage(e.message); } finally { this.loading = false; } } },
 
@@ -6029,12 +6031,12 @@ addGiftToMilestone(lvl) {
         },
         getRiderDeliveredOrders(riderPhone) {
             if (!this.orders) return [];
-            const rider = this.riders.find(r => r.phone === riderPhone);
+            const rider = riderPhone ? this.riders.find(r => r.phone === riderPhone) : null;
             return this.orders.filter(order =>
                 order.status === 'delivered' && (
                     (rider && order.assignedRider === rider.id) ||
-                    order.assignedRiderPhone === riderPhone ||
-                    (order.deliveryBoyDetails && order.deliveryBoyDetails.phone === riderPhone)
+                    (riderPhone && order.assignedRiderPhone === riderPhone) ||
+                    (riderPhone && order.deliveryBoyDetails && order.deliveryBoyDetails.phone === riderPhone)
                 )
             );
         },
